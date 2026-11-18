@@ -1048,23 +1048,23 @@ public class Controller {
         return greetingRepository.save(greeting);
     }
     
-//    @PutMapping("/products/{id}/price")
-//    public Product updateProductPrice(@PathVariable Long id, @RequestBody Map<String, Double> body) {
-//        Product product = productRepository.findById(id)
-//            .orElseThrow(() -> new RuntimeException("Product not found"));
-//        Double newPrice = body.get("price");
-//        product.setPrice(newPrice);
-//        productRepository.save(product);
-//
-//
-//        ProductPriceHistory history = new ProductPriceHistory();
-//        history.setProduct(product);
-//        history.setPrice(newPrice);
-//        history.setChangedAt(LocalDateTime.now());
-//        priceHistoryRepository.save(history);
-//
-//        return product;
-//    }
+    @PutMapping("/products/{id}/price")
+    public Product updateProductPrice(@PathVariable Long id, @RequestBody Map<String, Double> body) {
+        Product product = productRepository.findById(id)
+            .orElseThrow(() -> new RuntimeException("Product not found"));
+        Double newPrice = body.get("price");
+        product.setPrice(newPrice);
+        productRepository.save(product);
+
+
+        ProductPriceHistory history = new ProductPriceHistory();
+        history.setProduct(product);
+        history.setPrice(newPrice);
+        history.setChangedAt(LocalDateTime.now());
+        priceHistoryRepository.save(history);
+
+        return product;
+    }
 
     // @Transactional
     // @PutMapping("/products/{id}/price")
