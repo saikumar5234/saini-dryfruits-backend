@@ -75,6 +75,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.Random;
 
+
+import com.example.demo.util.PushNotificationHelper;
+import java.util.List;
+import org.json.JSONObject;
 @RestController
 @RequestMapping("/api")
 public class Controller {
@@ -846,7 +850,7 @@ public class Controller {
             }
             
             // Generate token (use your existing JWT service or simple token)
-            String token = "authenticated";  // Replace with your JWT token generation
+            String token = jwtUtil.generateToken(user.getMobile(), user.getRole()); // Replace with your JWT token generation
             
             // Build user response - handle null values properly
             Map<String, Object> userData = new HashMap<>();
@@ -1048,23 +1052,76 @@ public class Controller {
         return greetingRepository.save(greeting);
     }
     
-    @PutMapping("/products/{id}/price")
-    public Product updateProductPrice(@PathVariable Long id, @RequestBody Map<String, Double> body) {
-        Product product = productRepository.findById(id)
-            .orElseThrow(() -> new RuntimeException("Product not found"));
-        Double newPrice = body.get("price");
-        product.setPrice(newPrice);
-        productRepository.save(product);
 
+@PutMapping("/products/{id}/price")
+public Product updateProductPrice(
+        @PathVariable Long id,
+        @RequestBody Map<String, Double> body
+) {
+    Product product = productRepository.findById(id)
+            .orElseThrow(() -> new RuntimeException("Product not found"));
+
+    Double oldPrice = product.getPrice();
+    Double newPrice = body.get("price");
+
+    if (newPrice == null || newPrice < 0) {
+        throw new RuntimeException("Please provide a valid product price");
+    }
+
+    // Update product price
+    product.setPrice(newPrice);
+    Product savedProduct = productRepository.save(product);
+
+    // Save price history and notify only when price actually changes
+    if (oldPrice == null || Double.compare(oldPrice, newPrice) != 0) {
 
         ProductPriceHistory history = new ProductPriceHistory();
-        history.setProduct(product);
+        history.setProduct(savedProduct);
         history.setPrice(newPrice);
         history.setChangedAt(LocalDateTime.now());
         priceHistoryRepository.save(history);
 
-        return product;
+        // Extract product name
+        String productName = "Product";
+
+        try {
+            ObjectMapper objectMapper = new ObjectMapper();
+
+            Map<String, String> names = objectMapper.readValue(
+                    savedProduct.getNameJson(),
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, String>>() {}
+            );
+
+            if (names != null && !names.isEmpty()) {
+                productName = names.get("en");
+
+                if (productName == null || productName.isBlank()) {
+                    productName = names.values().stream()
+                            .filter(name -> name != null && !name.isBlank())
+                            .findFirst()
+                            .orElse("Product");
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("Could not read product name: " + e.getMessage());
+        }
+
+        // Send price-change notification
+        if (oldPrice != null) {
+            sendProductNotificationToAllUsers(
+                    "Price Updated",
+                    productName,
+                    savedProduct.getId(),
+                    false,
+                    oldPrice,
+                    newPrice
+            );
+        }
     }
+
+    return savedProduct;
+}
+
 
     // @Transactional
     // @PutMapping("/products/{id}/price")
@@ -1113,30 +1170,66 @@ public class Controller {
     // -------------------- PRODUCT APIs --------------------
 
 
-    @PostMapping("/products")
-    public Product createProduct(@RequestBody CreateProductRequest request) {
 
-        Product product = new Product();
-        product.setCategory(request.getCategory());
-        product.setPrice(request.getPrice());
+@PostMapping("/products")
+public Product createProduct(@RequestBody CreateProductRequest request) {
 
-        ObjectMapper objectMapper = new ObjectMapper();
+    Product product = new Product();
+    product.setCategory(request.getCategory());
+    product.setPrice(request.getPrice());
 
-        try {
-            // Convert Map -> JSON String
-            product.setNameJson(
+    ObjectMapper objectMapper = new ObjectMapper();
+
+    try {
+        product.setNameJson(
                 objectMapper.writeValueAsString(request.getName())
-            );
+        );
 
-            product.setDescriptionJson(
+        product.setDescriptionJson(
                 objectMapper.writeValueAsString(request.getDescription())
-            );
-        } catch (Exception e) {
-            throw new RuntimeException("Invalid name/description JSON");
-        }
+        );
 
-        return productRepository.save(product);
+    } catch (Exception e) {
+        throw new RuntimeException("Invalid name/description JSON", e);
     }
+
+    // Save product first
+    Product savedProduct = productRepository.save(product);
+ // Save initial product price in price history
+    ProductPriceHistory history = new ProductPriceHistory();
+    history.setProduct(savedProduct);
+    history.setPrice(savedProduct.getPrice());
+    history.setChangedAt(LocalDateTime.now());
+
+    priceHistoryRepository.save(history);
+
+    // Extract product name for notification
+    String productName = "New Product";
+
+    if (request.getName() != null && !request.getName().isEmpty()) {
+        productName = request.getName().get("en");
+
+        if (productName == null || productName.isBlank()) {
+            productName = request.getName().values()
+                    .stream()
+                    .filter(name -> name != null && !name.isBlank())
+                    .findFirst()
+                    .orElse("New Product");
+        }
+    }
+
+    // Send notification without interrupting product creation
+    sendProductNotificationToAllUsers(
+            "New Product",
+            productName,
+            savedProduct.getId(),
+            true,
+            null,
+            null
+    );
+
+    return savedProduct;
+}
 
 
 
@@ -1786,121 +1879,202 @@ public ResponseEntity<?> deleteProduct(@PathVariable Long id) {
 //
 //    // ==================== OTP ENDPOINTS FOR FORGOT PASSWORD ====================
 
-    @PostMapping("/login-otp")
-    public ResponseEntity<Map<String, Object>> loginWithOTP(@RequestBody Map<String, String> request) {
-        Map<String, Object> resp = new HashMap<>();
-        
-        try {
-            String mobile = request.get("mobile");
-            String otp = request.get("otp");
-            
-            // Validate input
-            if (mobile == null || mobile.trim().isEmpty()) {
-                resp.put("success", false);
-                resp.put("error", "Mobile number is required");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            if (otp == null || otp.trim().isEmpty()) {
-                resp.put("success", false);
-                resp.put("error", "OTP is required");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            mobile = mobile.trim();
-            otp = otp.trim();
-            
-            // Validate mobile format
-            if (!mobile.matches("^[0-9]{10}$")) {
-                resp.put("success", false);
-                resp.put("error", "Invalid mobile number format. Must be 10 digits.");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            // Build OTP key (same as your buildOtpKey method for login type)
-            String key = "login_M_" + mobile;
-            
-            // Verify OTP
-            String storedOtp = otpStore.get(key);
-            Long expiryTime = otpExpiry.get(key);
-            
-            if (storedOtp == null || expiryTime == null) {
-                System.out.println("OTP not found. Key: " + key);
-                System.out.println("Available keys: " + otpStore.keySet());
-                resp.put("success", false);
-                resp.put("error", "OTP not found or expired. Please request a new OTP.");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            if (System.currentTimeMillis() > expiryTime) {
-                otpStore.remove(key);
-                otpExpiry.remove(key);
-                resp.put("success", false);
-                resp.put("error", "OTP has expired. Please request a new OTP.");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            if (!storedOtp.trim().equals(otp.trim())) {
-                resp.put("success", false);
-                resp.put("error", "Invalid OTP. Please try again.");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            // OTP verified - clean up
+
+@PostMapping("/login-otp")
+public ResponseEntity<Map<String, Object>> loginWithOTP(
+        @RequestBody Map<String, String> request) {
+
+    Map<String, Object> resp = new HashMap<>();
+
+    try {
+        // 1. Validate input
+        String mobile = request.get("mobile");
+        String otp = request.get("otp");
+
+        if (mobile == null || mobile.trim().isEmpty()) {
+            resp.put("success", false);
+            resp.put("error", "Mobile number is required");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        if (otp == null || otp.trim().isEmpty()) {
+            resp.put("success", false);
+            resp.put("error", "OTP is required");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        mobile = mobile.trim();
+        otp = otp.trim();
+
+        if (!mobile.matches("^[0-9]{10}$")) {
+            resp.put("success", false);
+            resp.put("error", "Invalid mobile number format");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        // 2. Build login OTP key
+        String key = "login_M_" + mobile;
+
+        // 3. Retrieve OTP
+        String storedOtp = otpStore.get(key);
+        Long expiryTime = otpExpiry.get(key);
+
+        if (storedOtp == null || expiryTime == null) {
+            resp.put("success", false);
+            resp.put("error", "OTP not found or expired. Please request a new OTP.");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        // 4. Check expiry
+        if (System.currentTimeMillis() > expiryTime) {
             otpStore.remove(key);
             otpExpiry.remove(key);
-            
-            // Find user by mobile
-            Optional<User> userOpt = userRepository.findByMobile(mobile);
-            if (!userOpt.isPresent()) {
-                System.out.println("User not found for mobile: " + mobile);
-                resp.put("success", false);
-                resp.put("error", "User not found");
-                return ResponseEntity.badRequest().body(resp);
-            }
-            
-            User user = userOpt.get();
-            System.out.println("User found: " + user.getMobile() + ", ID: " + user.getId());
-            
-            // Generate token (use your existing JWT service or simple token)
-            String token = "authenticated";  // Replace with your JWT token generation
-            // OR: String token = jwtTokenProvider.generateToken(user.getMobile());
-            
-            // Build user response - handle null values properly
-            Map<String, Object> userData = new HashMap<>();
-            userData.put("id", user.getId());
-            userData.put("mobile", user.getMobile() != null ? user.getMobile() : "");
-            userData.put("gstNumber", user.getGstNumber() != null ? user.getGstNumber() : "");
-            userData.put("firstName", user.getFirstName() != null ? user.getFirstName() : "");
-            userData.put("lastName", user.getLastName() != null ? user.getLastName() : "");
-            userData.put("name", (user.getFirstName() + " " + user.getLastName()).trim());
-            userData.put("status", user.getStatus() != null ? user.getStatus().toString() : "PENDING");
-            userData.put("isApproved", user.getStatus() != null && user.getStatus() == Status.APPROVED);
-            userData.put("approved", user.getStatus() != null && user.getStatus() == Status.APPROVED);
-            
-            // Handle dates
-            if (user.getCreatedAt() != null) {
-                userData.put("registrationDate", user.getCreatedAt().toString());
-                userData.put("createdAt", user.getCreatedAt().toString());
-            } else {
-                userData.put("registrationDate", "");
-                userData.put("createdAt", "");
-            }
-            
-            // Return success response
-            resp.put("success", true);
-            resp.put("token", token);
-            resp.put("user", userData);
-            
-            System.out.println("Login-OTP successful for user: " + user.getMobile());
-            return ResponseEntity.ok(resp);
-            
-        } catch (Exception e) {
-            e.printStackTrace();
+
             resp.put("success", false);
-            resp.put("error", "Login failed: " + e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(resp);
+            resp.put("error", "OTP has expired. Please request a new OTP.");
+            return ResponseEntity.badRequest().body(resp);
         }
+
+        // 5. Compare OTP
+        if (!storedOtp.trim().equals(otp)) {
+            resp.put("success", false);
+            resp.put("error", "Invalid OTP. Please try again.");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        // 6. Find registered user
+        Optional<User> userOpt = userRepository.findByMobile(mobile);
+
+        if (!userOpt.isPresent()) {
+            resp.put("success", false);
+            resp.put("error", "User not found. Please register first.");
+            return ResponseEntity.badRequest().body(resp);
+        }
+
+        User user = userOpt.get();
+
+        System.out.println("User found: " + user.getMobile()
+                + ", ID: " + user.getId());
+
+        // 7. Generate JWT using your existing JWT utility
+        String token = jwtUtil.generateUserToken(
+                user.getId(),
+                user.getMobile(),
+                user.getRole()
+        );
+
+        if (token == null || token.trim().isEmpty()) {
+            throw new IllegalStateException("JWT generation failed");
+        }
+
+        // 8. Consume OTP only after successful user lookup and token generation
+        otpStore.remove(key);
+        otpExpiry.remove(key);
+
+        // 9. Build user response
+        Map<String, Object> userData = new HashMap<>();
+
+        userData.put("id", user.getId());
+        userData.put("mobile", user.getMobile() != null ? user.getMobile() : "");
+        userData.put("gstNumber", user.getGstNumber() != null ? user.getGstNumber() : "");
+        userData.put("firstName", user.getFirstName() != null ? user.getFirstName() : "");
+        userData.put("lastName", user.getLastName() != null ? user.getLastName() : "");
+
+        String fullName = (
+                (user.getFirstName() != null ? user.getFirstName() : "") + " " +
+                (user.getLastName() != null ? user.getLastName() : "")
+        ).trim();
+
+        userData.put("name", fullName);
+
+        userData.put("status",
+                user.getStatus() != null
+                        ? user.getStatus().toString()
+                        : "PENDING");
+
+        boolean approved = user.getStatus() != null
+                && user.getStatus() == Status.APPROVED;
+
+        userData.put("isApproved", approved);
+        userData.put("approved", approved);
+
+        if (user.getCreatedAt() != null) {
+            userData.put("registrationDate", user.getCreatedAt().toString());
+            userData.put("createdAt", user.getCreatedAt().toString());
+        } else {
+            userData.put("registrationDate", "");
+            userData.put("createdAt", "");
+        }
+
+        // 10. Return successful authentication response
+        resp.put("success", true);
+        resp.put("message", "Login successful");
+        resp.put("token", token);
+        resp.put("user", userData);
+
+        System.out.println("Login-OTP successful for user: " + user.getMobile());
+
+        return ResponseEntity.ok(resp);
+
+    } catch (Exception e) {
+        e.printStackTrace();
+
+        resp.put("success", false);
+        resp.put("error", "Login failed: " + e.getMessage());
+
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(resp);
     }
-    
 }
+
+	private void sendProductNotificationToAllUsers(
+	        String title,
+	        String productName,
+	        Long productId,
+	        boolean isNewProduct,
+	        Double oldPrice,
+	        Double newPrice
+	) {
+	    try {
+	        List<PushToken> tokens = pushTokenService.getAllActivePushTokens();
+	
+	        if (tokens == null || tokens.isEmpty()) {
+	            System.out.println("No active push tokens found.");
+	            return;
+	        }
+	
+	        for (PushToken token : tokens) {
+	            try {
+	                if (isNewProduct) {
+	                    PushNotificationHelper.sendNewProductNotification(
+	                            token.getPushToken(),
+	                            productName,
+	                            productId
+	                    );
+	                } else {
+	                    double changePercent = oldPrice != null && oldPrice != 0
+	                            ? ((newPrice - oldPrice) / oldPrice) * 100
+	                            : 0;
+	
+	                    PushNotificationHelper.sendPriceChangeNotification(
+	                            token.getPushToken(),
+	                            productName,
+	                            productId,
+	                            oldPrice,
+	                            newPrice,
+	                            changePercent
+	                    );
+	                }
+	            } catch (Exception e) {
+	                System.err.println(
+	                        "Push notification failed for token ID "
+	                                + token.getId() + ": " + e.getMessage()
+	                );
+	            }
+	        }
+	    } catch (Exception e) {
+	        System.err.println("Unable to retrieve push tokens: " + e.getMessage());
+	    }
+	}
+}
+
