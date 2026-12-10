@@ -58,5 +58,6 @@ public class ProductPriceHistory {
 
 	private Double price;
 
-    private LocalDateTime changedAt;
+	@Column(name = "changed_at", columnDefinition = "DATETIME(6)")
+	private LocalDateTime changedAt;
 }
