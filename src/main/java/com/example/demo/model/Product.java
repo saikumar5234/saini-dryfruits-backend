@@ -1,7 +1,6 @@
 package com.example.demo.model;
 
 import jakarta.persistence.*;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,7 +12,17 @@ public class Product {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    // Kept temporarily for compatibility with the old website/API.
     private String category;
+
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(
+        name = "product_categories",
+        joinColumns = @JoinColumn(name = "product_id"),
+        inverseJoinColumns = @JoinColumn(name = "category_id")
+    )
+    @OrderBy("id ASC")
+    private List<Category> categories = new ArrayList<>();
 
     @Column(name = "is_disable", nullable = false)
     private boolean isDisabled = false;
@@ -29,9 +38,9 @@ public class Product {
     @Column(name = "sort_order", nullable = false)
     private Integer sortOrder = 0;
 
-    // getters & setters
     public Long getId() { return id; }
     public String getCategory() { return category; }
+    public List<Category> getCategories() { return categories; }
     public boolean isDisabled() { return isDisabled; }
     public String getNameJson() { return nameJson; }
     public String getDescriptionJson() { return descriptionJson; }
@@ -39,6 +48,9 @@ public class Product {
     public Integer getSortOrder() { return sortOrder; }
 
     public void setCategory(String category) { this.category = category; }
+    public void setCategories(List<Category> categories) {
+        this.categories = categories == null ? new ArrayList<>() : new ArrayList<>(categories);
+    }
     public void setDisabled(boolean disabled) { isDisabled = disabled; }
     public void setNameJson(String nameJson) { this.nameJson = nameJson; }
     public void setDescriptionJson(String descriptionJson) { this.descriptionJson = descriptionJson; }

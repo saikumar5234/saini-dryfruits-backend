@@ -319,9 +319,6 @@ public class Controller {
         } catch (CategoryNotFoundException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .body(new ErrorResponse("Category not found", e.getMessage()));
-        } catch (CategoryInUseException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(new ErrorResponse("Cannot delete category", e.getMessage()));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(new ErrorResponse("Internal server error", "Failed to delete category"));
@@ -986,26 +983,30 @@ public class Controller {
         return ResponseEntity.ok(Map.of("message", "User rejected"));
     }
     @PutMapping("/products/{id}")
-    public ResponseEntity<Product> updateProduct(
+    @Transactional
+    public ResponseEntity<?> updateProduct(
             @PathVariable Long id,
             @RequestBody ProductUpdateRequest request) {
-
         Optional<Product> optionalProduct = productRepository.findById(id);
-        if (optionalProduct.isEmpty()) {
-            return ResponseEntity.notFound().build();
+        if (optionalProduct.isEmpty()) return ResponseEntity.notFound().build();
+
+        try {
+            Product product = optionalProduct.get();
+            // Preserve existing name and description handling.
+            product.setNameJson(request.getNameJson());
+            product.setDescriptionJson(request.getDescriptionJson());
+
+            List<com.example.demo.model.Category> selected =
+                    categoryService.resolveProductCategories(request.getCategoryIds(), request.getCategory());
+            product.setCategories(selected);
+            product.setCategory(selected.get(0).getName());
+
+            return ResponseEntity.ok(productRepository.save(product));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
-
-        Product product = optionalProduct.get();
-
-        // Update fields (only these three)
-        product.setNameJson(request.getNameJson());
-        product.setDescriptionJson(request.getDescriptionJson());
-        product.setCategory(request.getCategory());
-
-        Product updated = productRepository.save(product);
-        return ResponseEntity.ok(updated);
     }
-    
+
     @PutMapping("/products/{id}/disable")
     public ResponseEntity<Product> disableProduct(@PathVariable Long id) {
         return productRepository.findById(id)
@@ -1172,66 +1173,51 @@ public Product updateProductPrice(
 
 
 @PostMapping("/products")
-public Product createProduct(@RequestBody CreateProductRequest request) {
-
-    Product product = new Product();
-    product.setCategory(request.getCategory());
-    product.setPrice(request.getPrice());
-
-    ObjectMapper objectMapper = new ObjectMapper();
-
+@Transactional
+public ResponseEntity<?> createProduct(@RequestBody CreateProductRequest request) {
     try {
-        product.setNameJson(
-                objectMapper.writeValueAsString(request.getName())
-        );
+        Product product = new Product();
+        List<com.example.demo.model.Category> selected =
+                categoryService.resolveProductCategories(request.getCategoryIds(), request.getCategory());
+        product.setCategories(selected);
+        product.setCategory(selected.get(0).getName());
+        product.setPrice(request.getPrice());
 
-        product.setDescriptionJson(
-                objectMapper.writeValueAsString(request.getDescription())
-        );
-
-    } catch (Exception e) {
-        throw new RuntimeException("Invalid name/description JSON", e);
-    }
-
-    // Save product first
-    Product savedProduct = productRepository.save(product);
- // Save initial product price in price history
-    ProductPriceHistory history = new ProductPriceHistory();
-    history.setProduct(savedProduct);
-    history.setPrice(savedProduct.getPrice());
-    history.setChangedAt(LocalDateTime.now());
-
-    priceHistoryRepository.save(history);
-
-    // Extract product name for notification
-    String productName = "New Product";
-
-    if (request.getName() != null && !request.getName().isEmpty()) {
-        productName = request.getName().get("en");
-
-        if (productName == null || productName.isBlank()) {
-            productName = request.getName().values()
-                    .stream()
-                    .filter(name -> name != null && !name.isBlank())
-                    .findFirst()
-                    .orElse("New Product");
+        ObjectMapper objectMapper = new ObjectMapper();
+        try {
+            product.setNameJson(objectMapper.writeValueAsString(request.getName()));
+            product.setDescriptionJson(objectMapper.writeValueAsString(request.getDescription()));
+        } catch (Exception e) {
+            throw new RuntimeException("Invalid name/description JSON", e);
         }
+
+        Product savedProduct = productRepository.save(product);
+
+        // Preserve existing initial price-history behavior.
+        ProductPriceHistory history = new ProductPriceHistory();
+        history.setProduct(savedProduct);
+        history.setPrice(savedProduct.getPrice());
+        history.setChangedAt(LocalDateTime.now());
+        priceHistoryRepository.save(history);
+
+        String productName = "New Product";
+        if (request.getName() != null && !request.getName().isEmpty()) {
+            productName = request.getName().get("en");
+            if (productName == null || productName.isBlank()) {
+                productName = request.getName().values().stream()
+                        .filter(name -> name != null && !name.isBlank())
+                        .findFirst().orElse("New Product");
+            }
+        }
+
+        sendProductNotificationToAllUsers(
+                "New Product", productName, savedProduct.getId(), true, null, null);
+
+        return ResponseEntity.ok(savedProduct);
+    } catch (IllegalArgumentException e) {
+        return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
     }
-
-    // Send notification without interrupting product creation
-    sendProductNotificationToAllUsers(
-            "New Product",
-            productName,
-            savedProduct.getId(),
-            true,
-            null,
-            null
-    );
-
-    return savedProduct;
 }
-
-
 
 
 //    @GetMapping("/products")
@@ -1294,6 +1280,7 @@ public Product createProduct(@RequestBody CreateProductRequest request) {
         public List<Long> getProductIds() { return productIds; }
         public void setProductIds(List<Long> productIds) { this.productIds = productIds; }
     }
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/products")
     public List<ProductResponseDTO> getAllProducts() {
 
@@ -1324,7 +1311,14 @@ public Product createProduct(@RequestBody CreateProductRequest request) {
         for (Product p : products) {
             ProductResponseDTO dto = new ProductResponseDTO();
             dto.setId(p.getId());
-            dto.setCategory(p.getCategory());
+            List<ProductResponseDTO.CategoryItem> categoryItems =
+                    p.getCategories() == null ? new ArrayList<>() :
+                    p.getCategories().stream()
+                            .sorted(Comparator.comparing(com.example.demo.model.Category::getId))
+                            .map(c -> new ProductResponseDTO.CategoryItem(c.getId(), c.getName()))
+                            .collect(Collectors.toList());
+            dto.setCategories(categoryItems);
+            dto.setCategory(categoryItems.isEmpty() ? null : categoryItems.get(0).getName());
             dto.setPrice(p.getPrice());
             dto.setDisabled(p.isDisabled());
 
