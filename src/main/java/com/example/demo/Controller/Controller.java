@@ -66,6 +66,7 @@ import org.springframework.web.bind.annotation.*;
 
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.Locale.Category;
@@ -1079,7 +1080,7 @@ public Product updateProductPrice(
         ProductPriceHistory history = new ProductPriceHistory();
         history.setProduct(savedProduct);
         history.setPrice(newPrice);
-        history.setChangedAt(LocalDateTime.now());
+        history.setChangedAt(LocalDateTime.now(ZoneId.of("Asia/Kolkata")));
         priceHistoryRepository.save(history);
 
         // Extract product name
