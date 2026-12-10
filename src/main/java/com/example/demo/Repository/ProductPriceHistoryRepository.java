@@ -11,4 +11,5 @@ public interface ProductPriceHistoryRepository extends JpaRepository<ProductPric
     void deleteByProduct(Product product);
     List<ProductPriceHistory> findByProductOrderByChangedAtAsc(Product product);
     List<ProductPriceHistory> findByProductIdInOrderByChangedAtAsc(List<Long> productIds);
+    boolean existsByProductId(Long productId);
 }

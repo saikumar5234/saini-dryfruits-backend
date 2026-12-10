@@ -1073,10 +1073,11 @@ public Product updateProductPrice(
     // Update product price
     product.setPrice(newPrice);
     Product savedProduct = productRepository.save(product);
+    
+    boolean hasHistory = priceHistoryRepository.existsByProductId(savedProduct.getId());
 
     // Save price history and notify only when price actually changes
-    if (oldPrice == null || Double.compare(oldPrice, newPrice) != 0) {
-
+    if (!hasHistory || oldPrice == null || Double.compare(oldPrice, newPrice) != 0) {
         ProductPriceHistory history = new ProductPriceHistory();
         history.setProduct(savedProduct);
         history.setPrice(newPrice);
@@ -1195,11 +1196,7 @@ public ResponseEntity<?> createProduct(@RequestBody CreateProductRequest request
         Product savedProduct = productRepository.save(product);
 
         // Preserve existing initial price-history behavior.
-        ProductPriceHistory history = new ProductPriceHistory();
-        history.setProduct(savedProduct);
-        history.setPrice(savedProduct.getPrice());
-        history.setChangedAt(LocalDateTime.now(ZoneId.of("Asia/Kolkata")));
-        priceHistoryRepository.save(history);
+
 
         String productName = "New Product";
         if (request.getName() != null && !request.getName().isEmpty()) {
