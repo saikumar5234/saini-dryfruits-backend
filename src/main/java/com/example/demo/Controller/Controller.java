@@ -1198,7 +1198,7 @@ public ResponseEntity<?> createProduct(@RequestBody CreateProductRequest request
         ProductPriceHistory history = new ProductPriceHistory();
         history.setProduct(savedProduct);
         history.setPrice(savedProduct.getPrice());
-        history.setChangedAt(LocalDateTime.now());
+        history.setChangedAt(LocalDateTime.now(ZoneId.of("Asia/Kolkata")));
         priceHistoryRepository.save(history);
 
         String productName = "New Product";
