@@ -1069,12 +1069,13 @@ public Product updateProductPrice(
     if (newPrice == null || newPrice < 0) {
         throw new RuntimeException("Please provide a valid product price");
     }
+    boolean hasHistory = priceHistoryRepository.existsByProductId(product.getId());
+
 
     // Update product price
     product.setPrice(newPrice);
     Product savedProduct = productRepository.save(product);
     
-    boolean hasHistory = priceHistoryRepository.existsByProductId(savedProduct.getId());
 
     // Save price history and notify only when price actually changes
     if (!hasHistory || oldPrice == null || Double.compare(oldPrice, newPrice) != 0) {
@@ -1110,7 +1111,7 @@ public Product updateProductPrice(
         }
 
         // Send price-change notification
-        if (oldPrice != null) {
+        if (hasHistory && oldPrice != null && Double.compare(oldPrice, newPrice) != 0)  {
             sendProductNotificationToAllUsers(
                     "Price Updated",
                     productName,
